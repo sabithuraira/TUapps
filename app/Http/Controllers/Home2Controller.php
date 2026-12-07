@@ -158,23 +158,64 @@ class Home2Controller extends Controller
             return redirect()->route('guest');
         }
 
-        // SIMPEG + login: keep old API style. If SIMPEG fails, still login from SSO data.
-        $service_url    = 'https://backoffice.bps.go.id/simpeg_api/bps16';
-        $curl           = curl_init($service_url);
+        // SIMPEG pegawai:
+        // 1) Prefer simpeg.bps.go.id + SSO access token (same pattern as UserController)
+        // 2) Fallback to old backoffice.bps.go.id hardcoded apiKey
+        // backoffice.bps.go.id currently only CNAMEs to backoffice.vs.bps.go.id with no public A record,
+        // so curl often fails (null response) -> "SIMPEG pegawai gagal / kosong".
+        $curl_response = null;
+        $curl_raw = null;
+        $curl_err = null;
+
+        $service_url = 'https://simpeg.bps.go.id/api/bps16';
+        $curl = curl_init($service_url);
         $curl_post_data = array(
-            "apiKey" => '4vl8i/WeNeRlRxM4KDk93VqdT0/LZ9g+GBITo+OiHVs=',
+            "apiKey" => "L2cvVWtDaE5sczVzTHFPaHBZT0Rzdz09.".$accessToken,
             "kategori"=> 'view_pegawai',
             "nip" => $c_nip,
         );
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($curl, CURLOPT_POST, true);
         curl_setopt($curl, CURLOPT_POSTFIELDS, $curl_post_data);
-        $curl_response = json_decode(curl_exec($curl));
+        curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, 10);
+        curl_setopt($curl, CURLOPT_TIMEOUT, 30);
+        $curl_raw = curl_exec($curl);
+        $curl_err = curl_error($curl);
+        curl_close($curl);
+        $curl_response = json_decode($curl_raw);
+
+        // Fallback: old backoffice endpoint (may fail outside BPS internal DNS)
+        if ((!is_object($curl_response) || isset($curl_response->error) || empty($curl_response->total))
+            && empty($curl_response->pegawai)) {
+            $service_url = 'https://backoffice.bps.go.id/simpeg_api/bps16';
+            $curl = curl_init($service_url);
+            $curl_post_data = array(
+                "apiKey" => '4vl8i/WeNeRlRxM4KDk93VqdT0/LZ9g+GBITo+OiHVs=',
+                "kategori"=> 'view_pegawai',
+                "nip" => $c_nip,
+            );
+            curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($curl, CURLOPT_POST, true);
+            curl_setopt($curl, CURLOPT_POSTFIELDS, $curl_post_data);
+            curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, 10);
+            curl_setopt($curl, CURLOPT_TIMEOUT, 30);
+            $curl_raw = curl_exec($curl);
+            $curl_err = curl_error($curl);
+            curl_close($curl);
+            $curl_response = json_decode($curl_raw);
+        }
 
         $model = null;
         $data_request = null;
 
-        if (!isset($curl_response->error) && !empty($curl_response->total)) {
+        $hasPegawai = is_object($curl_response)
+            && !isset($curl_response->error)
+            && (
+                (!empty($curl_response->total) && !empty($curl_response->pegawai[0]))
+                || (!empty($curl_response->pegawai) && !empty($curl_response->pegawai[0]))
+            );
+
+        if ($hasPegawai) {
             $model = \App\User::where('email', '=', $c_nip)->first();
             $c_model = $curl_response->pegawai[0];
 
@@ -262,6 +303,8 @@ class Home2Controller extends Controller
             // SIMPEG failed/empty -> still login using SSO profile
             \Log::warning('SSO SIMPEG pegawai gagal / kosong, login pakai data SSO', [
                 'nip' => $c_nip,
+                'curl_error' => $curl_err,
+                'raw' => is_string($curl_raw) ? substr($curl_raw, 0, 500) : $curl_raw,
                 'response' => $curl_response,
             ]);
 
