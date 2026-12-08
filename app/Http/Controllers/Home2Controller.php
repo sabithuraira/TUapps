@@ -132,6 +132,8 @@ class Home2Controller extends Controller
             return redirect()->route('guest');
         }
         $accessToken = $tokenData['access_token'];
+        // Used by UserController (load_data_pegawai / riwayat) as SIMPEG apiKey
+        $request->session()->put('token', $accessToken);
         $request->session()->put('sso_id_token', $tokenData['id_token'] ?? '');
 
         // Userinfo
